@@ -1,0 +1,86 @@
+# Cloud Run service definition for Meliora Sync.
+#
+#   gcloud run services replace deploy/cloudrun.service.yaml \
+#     --region REGION --project PROJECT
+#
+# Replace PROJECT, REGION, the image tag, the Cloudflare ids and the bucket.
+# Secrets are references: create them first (README §Deployment).
+#
+# Deliberate values:
+#   - containerConcurrency 20: each request holds a body upload and an S3
+#     round trip; a low ceiling keeps memory flat.
+#   - timeoutSeconds 120: a large message body over a slow link needs more than
+#     the default, but nothing here should take two minutes.
+#   - maxScale 3: D1/R2 quotas are global, so more instances buy nothing.
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: meliora-sync
+  labels:
+    cloud.googleapis.com/location: REGION
+spec:
+  template:
+    metadata:
+      annotations:
+        autoscaling.knative.dev/minScale: "0"
+        autoscaling.knative.dev/maxScale: "3"
+        run.googleapis.com/execution-environment: gen2
+        run.googleapis.com/startup-cpu-boost: "true"
+    spec:
+      containerConcurrency: 20
+      timeoutSeconds: 120
+      containers:
+        - image: REGION-docker.pkg.dev/PROJECT/meliora/sync:latest
+          ports:
+            - name: http1
+              containerPort: 8080
+          env:
+            - name: ENV
+              value: production
+            - name: SYNC_INDEX_BACKEND
+              value: d1
+            - name: SYNC_BODIES_BACKEND
+              value: r2
+            - name: CLOUDFLARE_ACCOUNT_ID
+              value: YOUR_ACCOUNT_ID
+            - name: D1_DATABASE_ID
+              value: YOUR_DATABASE_ID
+            - name: R2_BUCKET
+              value: meliora-sync
+            - name: R2_REGION
+              value: auto
+            - name: SYNC_TOKEN_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: meliora-sync-token
+                  key: latest
+            - name: CLOUDFLARE_API_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: meliora-sync-d1-token
+                  key: latest
+            - name: R2_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: meliora-sync-r2-key
+                  key: latest
+            - name: R2_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: meliora-sync-r2-secret
+                  key: latest
+          resources:
+            limits:
+              cpu: "1"
+              memory: 256Mi
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            periodSeconds: 2
+            failureThreshold: 20
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            periodSeconds: 30
